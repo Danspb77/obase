@@ -33,6 +33,7 @@ const storageKey = 'obase-v3';
 const routes = ['home', 'chat', 'feed'];
 const formatFilters = ['internships', 'lectures', 'courses', 'contests', 'festivals', 'workshops'];
 const feedFilters = ['all', 'internships', 'lectures', 'festivals', 'courses', 'contests', 'workshops', 'exhibitions'];
+const eventFormats = ['lectures', 'festivals', 'workshops', 'exhibitions'];
 const defaultState = { messages: [], phase: 'intro', visited: false, preferences: { formats: [], topics: [] }, saved: [] };
 
 function readState() {
@@ -68,7 +69,7 @@ function escape(value) {
 }
 
 function brand() {
-  return '<img class="brand" src="./assets/brand.png" width="273" height="53" alt="O!BASE" translate="no">';
+  return '<img class="brand" src="./assets/brand.svg" width="712" height="137" alt="O!BASE" translate="no">';
 }
 
 function avatar(size = 28) {
@@ -116,7 +117,7 @@ const formatKeywords = {
   lectures: /лекци|вебинар|лекторий/,
   courses: /курс|обучен/,
   contests: /конкурс|олимпиад|чемпионат|хакатон/,
-  festivals: /фест|мероприят/,
+  festivals: /фест/,
   workshops: /мастер[ -]?класс|воркшоп/,
   exhibitions: /выставк|музе/,
 };
@@ -137,12 +138,14 @@ function submitMessage(value, manualFormat) {
   if (!text && !attachment) return;
 
   const sent = { role: 'user', text, attachment };
-  const formatMatches = manualFormat === 'events'
-    ? ['lectures', 'festivals', 'workshops', 'exhibitions']
-    : manualFormat ? [manualFormat] : matchingKeys(formatKeywords, text);
+  const specificFormats = manualFormat ? [manualFormat] : matchingKeys(formatKeywords, text);
+  const formatMatches = manualFormat === 'events' || (!specificFormats.length && /мероприят/i.test(text))
+    ? eventFormats
+    : specificFormats;
   const topicMatches = matchingKeys(topicKeywords, text);
+  const previousFormats = state.phase === 'format' && formatMatches.length ? [] : state.preferences.formats;
   const preferences = {
-    formats: [...new Set([...state.preferences.formats, ...formatMatches])],
+    formats: [...new Set([...previousFormats, ...formatMatches])],
     topics: [...new Set([...state.preferences.topics, ...topicMatches])],
   };
   const next = {
@@ -154,7 +157,7 @@ function submitMessage(value, manualFormat) {
   const [phase, answer] = next[state.phase] ?? next.intro;
   const assistant = { role: 'assistant', text: answer, kind: phase };
 
-  update({ phase, preferences, messages: [...state.messages, sent, assistant], visited: true });
+  update({ phase, preferences, preferencesSource: 'chat', messages: [...state.messages, sent, assistant], visited: true });
   draft = '';
   attachment = '';
   drawMessages(true);
@@ -252,10 +255,24 @@ function eventCard(event) {
 
 function visibleEvents() {
   const { formats: selectedFormats, topics: selectedTopics } = state.preferences;
-  const isMatch = event => (!selectedFormats.length || selectedFormats.includes(event.format))
-    && (!selectedTopics.length || event.topics.some(topic => selectedTopics.includes(topic)));
-  return events.filter(event => (category === 'all' || category === event.format)
-    && (savedOnly ? state.saved.includes(event.id) : isMatch(event)));
+  const candidates = events.filter(event => category === 'all' || category === event.format);
+  if (savedOnly) return candidates.filter(event => state.saved.includes(event.id));
+
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' });
+  const matchingFormats = candidates.filter(event => (!event.endsOn || event.endsOn >= today)
+    && (!selectedFormats.length || selectedFormats.includes(event.format)));
+  const matchingTopics = event => !selectedTopics.length || event.topics.some(topic => selectedTopics.includes(topic));
+  const matches = matchingFormats.filter(matchingTopics);
+
+  const generalEvents = selectedFormats.length === eventFormats.length
+    && eventFormats.every(format => selectedFormats.includes(format));
+  const singleDirection = selectedFormats.length === 1 || generalEvents
+    || (!selectedFormats.length && selectedTopics.length === 1);
+  if (state.phase !== 'ready' || !singleDirection || state.preferencesSource === 'filters') return matches;
+  if (matches.length >= 3 || !selectedFormats.length) return matches.slice(0, 4);
+
+  // Keep the requested format when there are fewer than three matches by topic.
+  return [...matches, ...matchingFormats.filter(event => !matchingTopics(event))].slice(0, 3);
 }
 
 function feedTabs() {
@@ -399,6 +416,10 @@ app.addEventListener('click', event => {
     event.preventDefault();
     const href = link.getAttribute('href');
     if (location.hash !== href && href !== `#${currentRoute}`) {
+      if (currentRoute === 'chat' && href === '#feed') {
+        category = 'all';
+        savedOnly = false;
+      }
       history.pushState({ obaseFrom: currentRoute }, '', href);
       routeChanged();
     }
@@ -469,7 +490,7 @@ document.addEventListener('click', event => {
       routeChanged();
       break;
     case 'apply-filters':
-      update({ preferences: filterDraft });
+      update({ preferences: filterDraft, preferencesSource: 'filters' });
       category = 'all';
       savedOnly = false;
       sheet.close();
@@ -502,7 +523,7 @@ document.addEventListener('click', event => {
       showResetConfirm();
       break;
     case 'reset-chat':
-      update({ messages: [], phase: 'intro', preferences: { formats: [], topics: [] } });
+      update({ messages: [], phase: 'intro', preferences: { formats: [], topics: [] }, preferencesSource: 'chat' });
       draft = '';
       attachment = '';
       sheet.close();
